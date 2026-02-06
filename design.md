@@ -6,36 +6,31 @@
 
 ## 1. Architecture
 
-**Pattern:** Three-tier client-server (React SPA → FastAPI → SQLite/PostgreSQL)
+**Pattern:** Three-tier (React → FastAPI → SQLite/PostgreSQL)
 
 ```
-┌─────────────────────────────────────────────────┐
-│  PRESENTATION        React SPA                   │
-│                      Routes · Components · Axios │
-└────────────────────────┬────────────────────────┘
-                         │  HTTP/REST + JWT
-┌────────────────────────┴────────────────────────┐
-│  APPLICATION         FastAPI                     │
-│                      Routes · Services · Pydantic│
-│                                                  │
-│    ┌──────────────┐   ┌───────────────────┐     │
-│    │  AIService   │   │ AnalyticsService  │     │
-│    │  (LLM calls) │   │ (scores, streaks) │     │
-│    └──────────────┘   └───────────────────┘     │
-└────────┬────────────────────────┬───────────────┘
-         │                        │
-┌────────┴───────┐    ┌───────────┴──────────┐
-│  DATA          │    │  EXTERNAL            │
-│  SQLAlchemy    │    │  Claude API          │
-│  SQLite (dev)  │    │    OR                │
-│  PostgreSQL    │    │  Gemini API (free)   │
-│  (prod)        │    └──────────────────────┘
-└────────────────┘
+┌─────────────────────────────────────────┐
+│  PRESENTATION    React SPA              │
+│                  Vite · Tailwind · Axios│
+└──────────────────┬──────────────────────┘
+                   │ HTTP/REST + JWT
+┌──────────────────┴──────────────────────┐
+│  APPLICATION     FastAPI                │
+│  ┌─────────┐   ┌──────────────────┐    │
+│  │AIService│   │AnalyticsService  │    │
+│  └─────────┘   └──────────────────┘    │
+└────────┬─────────────────┬─────────────┘
+         │                 │
+┌────────┴──────┐   ┌──────┴────────────┐
+│ DATA          │   │ EXTERNAL          │
+│ SQLAlchemy    │   │ Claude/Gemini API │
+│ SQLite/PG     │   └───────────────────┘
+└───────────────┘
 ```
 
 **Key flows:**
-- **Generate question:** Frontend → `POST /questions/generate` → AnalyticsService picks difficulty → AIService builds prompt with weak-area context → LLM → save → return
-- **Submit answer:** Frontend → `POST /submissions` → validate → AIService generates feedback → save submission → AnalyticsService updates all scores/streaks → return result
+- **Question:** Analytics → difficulty → AI → prompt → LLM → save → return
+- **Answer:** Validate → AI feedback → save → update analytics → return
 
 ---
 
@@ -43,43 +38,35 @@
 
 | Layer | Tech | Why |
 |-------|------|-----|
-| Frontend | React 18 · Vite · Tailwind · Recharts | Fast iteration, component reuse, chart-ready |
-| Backend | FastAPI · Pydantic · Uvicorn | Auto-docs, async, typed validation out of the box |
-| ORM | SQLAlchemy 2.0 | DB-agnostic, handles SQLite → Postgres migration cleanly |
-| Auth | JWT (python-jose) + bcrypt (passlib) | Stateless, industry standard |
-| AI | Anthropic Claude *or* Google Gemini SDK | Dual-API: quality option + free option |
-| Charts | Recharts | Native React, no extra bundle bloat |
+| Frontend | React 18 · Vite · Tailwind · Recharts · Axios | Fast, component-based, chart-ready |
+| Backend | FastAPI · Pydantic · Uvicorn | Auto-docs, async, validation |
+| ORM | SQLAlchemy 2.0 | DB-agnostic, SQLite → Postgres path |
+| Auth | JWT + bcrypt | Stateless, industry standard |
+| AI | Claude *or* Gemini | Quality + free option |
 
 ---
 
-## 3. Component Design
+## 3. Components
 
-### Frontend structure
+### Frontend
 ```
 App
 ├── Login / Register
-└── Authenticated Routes
-    ├── Nav (persistent header)
-    ├── Dashboard      → stat cards, weak areas, domain bars
-    ├── Practice
-    │   ├── Setup      → topic/difficulty picker
-    │   ├── Question   → textarea, hints, submit
-    │   └── Result     → feedback, explanation, next
-    └── Analytics      → bar/pie/line charts, activity table
+└── Authenticated
+    ├── Dashboard    → stats, weak areas, domain bars
+    ├── Practice     → question → hints → submit → result
+    └── Analytics    → charts, activity table
 ```
+**State:** React hooks, localStorage for JWT
 
-State is kept local (React hooks). No Redux — the data model is simple and there's no deep cross-component sharing. JWT + user object live in `localStorage`; server state is fetched on demand.
-
-### Backend structure
+### Backend
 ```
-main.py          → FastAPI app, all routes, CORS, DB init
-models.py        → SQLAlchemy ORM models
-database.py      → Engine, session factory, get_db() dependency
-ai_service.py    → LLM prompt building, question + feedback generation, fallback
-analytics.py     → Skill score, weak areas, streaks, difficulty recommendation
+main.py       → Routes, CORS, DB init
+models.py     → SQLAlchemy ORM
+ai_service.py → LLM prompts, Q&A generation
+analytics.py  → Scores, streaks, difficulty
 ```
-
-**Service layer pattern:** `AIService` and `AnalyticsService` own all business logic. Routes are thin — they validate input, call a service, return the result. This makes testing and reuse straightforward.
+**Pattern:** Thin controllers, service layer owns logic
 
 ---
 
@@ -87,34 +74,24 @@ analytics.py     → Skill score, weak areas, streaks, difficulty recommendation
 
 ### Schema
 ```sql
-users              → id, username, email, hashed_password, skill_level, preferred_domain
-topics             → id, name, domain, difficulty_range, description
-questions          → id, topic_id, difficulty, question_text, correct_answer,
-                     explanation, hints (JSON), tags (JSON)
-submissions        → id, user_id, question_id, user_answer, is_correct,
-                     time_taken_seconds, hints_used, feedback, submitted_at
-user_analytics     → id, user_id, skill_score, accuracy_rate, domain_stats (JSON),
-                     topic_performance (JSON), weak_topics (JSON),
-                     current_streak, longest_streak, last_practice_date
+users          → id, username, email, password, skill_level, domain
+topics         → id, name, domain, difficulty_range
+questions      → id, topic_id, difficulty, text, answer, hints(JSON), tags(JSON)
+submissions    → id, user_id, question_id, answer, is_correct, feedback
+user_analytics → id, user_id, skill_score, accuracy, domain_stats(JSON),
+                 topic_performance(JSON), weak_topics(JSON), streaks
 ```
 
-### JSON field shapes (stored as TEXT)
-```json
-// domain_stats
-{ "DSA": { "correct": 15, "total": 20, "accuracy": 75.0 } }
-
-// topic_performance
-{ "3": { "correct": 5, "total": 8, "accuracy": 62.5, "last_attempt": "..." } }
-
-// hints (per question)
-["Think about time complexity", "Try a hash table", "Iterate once, track seen values"]
+### ER Diagram
+```
+USER (1) ←→ (1) USER_ANALYTICS
+  │
+  └─→ (*) SUBMISSION (*) ←→ (1) QUESTION (*)←→ (1) TOPIC
 ```
 
-### Why JSON fields?
-Avoids a sprawl of join tables for metrics that evolve over time. Read-heavy access pattern makes the trade-off (harder to query *inside* JSON) worth it.
+**Relationships:** 1:1 User↔Analytics · 1:* User→Submissions · 1:* Question→Submissions · 1:* Topic→Questions
 
-### Indexes
-`users.username`, `users.email`, `topics.domain`, `questions(topic_id, difficulty)`, `submissions(user_id, submitted_at)` — covers login lookups, topic filtering, question selection, and history queries.
+**Indexes:** username, email, domain, (topic_id, difficulty), (user_id, submitted_at)
 
 ---
 
@@ -123,117 +100,140 @@ Avoids a sprawl of join tables for metrics that evolve over time. Read-heavy acc
 | Method | Route | Auth | Purpose |
 |--------|-------|------|---------|
 | POST | `/api/users` | — | Register |
-| POST | `/api/login` | — | Login → returns JWT |
-| GET | `/api/topics` | ✓ | List topics (filterable by domain) |
-| POST | `/api/questions/generate` | ✓ | Generate adaptive question |
-| GET | `/api/questions/:id/hint` | ✓ | Get hint by index (0–2) |
-| POST | `/api/submissions` | ✓ | Submit answer → feedback + analytics update |
-| GET | `/api/analytics/:user_id` | ✓ | Full analytics snapshot |
-| GET | `/api/users/:user_id/history` | ✓ | Paginated submission history |
+| POST | `/api/login` | — | Login → JWT |
+| GET | `/api/topics` | ✓ | List topics |
+| POST | `/api/questions/generate` | ✓ | Generate question |
+| GET | `/api/questions/:id/hint` | ✓ | Get hint (0–2) |
+| POST | `/api/submissions` | ✓ | Submit → feedback |
+| GET | `/api/analytics/:user_id` | ✓ | Stats snapshot |
+| GET | `/api/users/:user_id/history` | ✓ | Submission history |
 
-**Auth flow:** Login → bcrypt verify → sign JWT (30 min expiry, payload: `{sub, user_id, exp}`) → client stores token → sends as `Bearer` header on every request.
+**Auth:** JWT HS256, 30min expiry, `Bearer` header  
+**Errors:** `{"detail": "message"}`
 
-**Error format:** `{ "detail": "message" }` — Pydantic validation errors include field-level info automatically.
+### Key Examples
+
+**Register:**
+```json
+POST /api/users
+{"username": "alice", "email": "alice@test.com", "password": "pass123", "preferred_domain": "DSA"}
+→ 201 {"id": 1, "username": "alice", "skill_level": "beginner"}
+```
+
+**Login:**
+```json
+POST /api/login
+{"username": "alice", "password": "pass123"}
+→ 200 {"access_token": "eyJ...", "user": {...}}
+```
+
+**Generate Question:**
+```json
+POST /api/questions/generate
+{"user_id": 1, "topic_id": 3, "difficulty": "intermediate"}
+→ 200 {"id": 42, "question_text": "...", "hints_available": 3}
+```
 
 ---
 
-## 6. Core Algorithms
+## 6. Algorithms
 
-### Adaptive difficulty
-```
-get_difficulty(user, topic):
+### Adaptive Difficulty (O(1))
+```python
+def get_difficulty(user, topic):
     stats = topic_performance[topic]
-    if stats missing or attempts < 3:  return user.current_skill_level
-    if accuracy ≥ 80%:                 return "advanced"
-    if accuracy ≥ 60%:                 return "intermediate"
-    else:                              return "beginner"
-```
-Topic-specific, not global. Falls back to overall skill when data is thin. O(1).
-
-### Skill score (0–100)
-```
-score = accuracy × 0.4
-      + min(attempts/100, 1) × 10          // volume
-      + min(streak/30, 1) × 20             // consistency
-      + (accuracy/100) × 30                // difficulty proxy
-
-< 40  → Beginner
-40–69 → Intermediate
-≥ 70  → Advanced
+    if not stats or attempts < 3: return user.skill_level
+    if accuracy >= 80: return "advanced"
+    if accuracy >= 60: return "intermediate"
+    return "beginner"
 ```
 
-### Weak area detection
-Flag any topic where `attempts ≥ 3` and `accuracy < 50%`. Runs after every submission. O(n) over practiced topics.
+### Skill Score (0–100)
+```python
+score = accuracy×0.4 + min(attempts/100,1)×10 + 
+        min(streak/30,1)×20 + (accuracy/100)×30
 
-### Streak logic
-```
-if last_practice == today:    do nothing
-if last_practice == yesterday: streak += 1; update longest if needed
-else:                          streak = 1
+<40: Beginner | 40–69: Intermediate | ≥70: Advanced
 ```
 
-### AI context builder
-Before calling the LLM, the system packages: the user's weak topic names, recent wrong-answer patterns (topic + difficulty), and the target difficulty. This goes into the prompt so generated questions are targeted, not random.
+### Weak Areas (O(n))
+```python
+weak = [topic for topic, perf in topic_performance.items() 
+        if perf.attempts >= 3 and perf.accuracy < 50]
+```
+
+### Streak
+```python
+if last == today: pass
+elif last == yesterday: streak += 1
+else: streak = 1
+```
 
 ---
 
 ## 7. UI Design
 
-### Design tokens
-- **Primary:** `#0ea5e9` · **Success:** `#10b981` · **Error:** `#ef4444`
-- **Font:** System stack, 16px base
-- **Cards:** 8px radius · **Spacing:** 4/8/16/24/32px scale
+**Colors:** Primary `#0ea5e9` · Success `#10b981` · Error `#ef4444`  
+**Typography:** System fonts, 16px base  
+**Spacing:** 4/8/16/24/32px · **Radius:** 8px
 
-### Page layouts (responsive: mobile-first)
+**Layouts:**
+- **Dashboard:** 4 stat cards → weak areas + domain bars (stacks mobile)
+- **Practice:** Question → textarea → hints → submit → result overlay
+- **Analytics:** Bar/pie/line charts + activity table
 
-**Dashboard** — 4 stat cards across the top, then weak areas + domain performance side by side (stacks on mobile). One CTA to start practice.
-
-**Practice** — Question text → answer textarea → hint button with counter → submit. Result screen overlays with feedback, correct answer, explanation, and a "Next" button.
-
-**Analytics** — Bar chart (domain comparison), pie chart (correct/incorrect), line chart (recent trend), activity table below. All charts via Recharts.
-
-### Breakpoints
-Mobile <768px → single column, stacked cards. Tablet 768–1024px → 2-col where it helps. Desktop >1024px → full layout, max-width 1280px.
+**Breakpoints:** <768px mobile · 768–1024px tablet · >1024px desktop (max 1280px)
 
 ---
 
-## 8. Security
+## 8. User Flow
 
-| Layer | What's done |
-|-------|-------------|
-| Passwords | bcrypt, cost factor 12, salted automatically |
-| Tokens | JWT HS256, 30-min expiry, secret in `.env` only |
-| Input | Pydantic validates all request bodies server-side |
-| DB | SQLAlchemy ORM → parameterized queries, no raw SQL |
-| CORS | Explicit origin allowlist |
-| API keys | Server-side only, never sent to frontend |
-| Data isolation | Every query filters by the authenticated `user_id` |
-
-**Not yet implemented (post-hackathon):** rate limiting, CSRF headers, CSP, pen testing.
-
----
-
-## 9. Deployment
-
-**Dev:** `uvicorn` on `:8000`, Vite on `:5173`, SQLite file locally. Run with `python main.py` + `npm run dev`.
-
-**Prod (recommended):**
 ```
-Vercel (or Netlify)   → React SPA, static hosting
-Railway (or Heroku)   → FastAPI backend
-Heroku Postgres       → Production DB (or Railway's built-in Postgres)
+Landing → Register/Login → Dashboard → Practice Setup
+         → Question → [Hints] → Submit → Result
+         → Next Question (adaptive) / Analytics
 ```
-All secrets via platform env vars. HTTPS everywhere. CI: run `pytest` on push, deploy on green.
+
+**Key decisions:** Register vs Login · Topic (pick/auto) · Hint usage · Continue/Review
 
 ---
 
-## 10. Design Decisions
+## 9. Security
 
-| Decision | Chosen | Why not alternatives |
-|----------|--------|----------------------|
-| Dual AI (Claude + Gemini) | Both | Claude = quality; Gemini = free tier. Covering both makes the demo accessible and the product flexible |
-| SQLite → Postgres | Phased | Zero-config for hackathon speed; clean migration path via SQLAlchemy for production |
-| JWT auth | Stateless tokens | No shared session store needed; scales horizontally; short expiry limits risk |
-| JSON fields in DB | Flexible metrics | Avoids 3–4 extra join tables; read-heavy pattern makes it a net win |
-| React hooks (no Redux) | Local state only | State is shallow and not shared across distant components; hooks are enough |
-| Monorepo, flat backend | Single FastAPI app | Microservices would be overkill at this scale; easy to split later if needed |
+| Layer | Implementation |
+|-------|----------------|
+| Passwords | bcrypt cost 12 |
+| Tokens | JWT HS256, 30min, `.env` secret |
+| Input | Pydantic server validation |
+| DB | SQLAlchemy ORM (parameterized) |
+| CORS | Origin allowlist |
+| Data | User-scoped queries |
+
+**Future:** Rate limiting, CSRF, CSP
+
+---
+
+## 10. Deployment
+
+**Dev:** Uvicorn `:8000` + Vite `:5173` + SQLite local
+
+**Prod:**
+```
+Frontend: Vercel/Netlify (static)
+Backend:  Railway/Heroku (FastAPI)
+DB:       Heroku/Railway Postgres
+CI/CD:    pytest → deploy on green
+```
+
+---
+
+## 11. Design Decisions
+
+| Decision | Chosen | Rationale |
+|----------|--------|-----------|
+| Dual AI | Claude + Gemini | Quality + free accessibility |
+| DB | SQLite → Postgres | Zero-config dev → prod scale |
+| Auth | JWT | Stateless, horizontal scaling |
+| JSON fields | Flexible metrics | Avoid join tables, read-heavy |
+| State | React hooks | Simple, no Redux needed |
+| Architecture | Monorepo | Right-sized, easy to split later |
