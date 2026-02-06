@@ -145,7 +145,7 @@ UserAnalytics → accuracy, skill_score, domain_stats, topic_performance, weak_t
 
 ---
 
-**7.Assumptions:**
+## 7.Assumptions:
 - Users have broadband internet + modern browser
 - English-only content (Phase 1)
 - AI APIs remain accessible; dual-API support mitigates risk
